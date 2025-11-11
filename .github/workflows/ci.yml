@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install pnpm
+        run: npm i -g pnpm@8
+
+      - name: Install dependencies (if package.json exists)
+        run: |
+          if [ -f package.json ]; then pnpm install --frozen-lockfile || pnpm install; else echo 'No package.json yet.'; fi
+
+      - name: Typecheck
+        run: |
+          if [ -f package.json ]; then pnpm exec tsc --noEmit || (echo 'Typecheck failed' && exit 1); else echo 'Skip typecheck'; fi
+
+      - name: Lint
+        run: |
+          if [ -f package.json ]; then pnpm exec eslint . --ext ts,tsx --max-warnings 0; else echo 'Skip lint'; fi
+
+      - name: Unit Tests
+        run: |
+          if [ -f package.json ]; then pnpm exec vitest run --coverage --reporter=text; else echo 'Skip tests'; fi
+
+      - name: Lighthouse (URL placeholder)
+        run: echo 'Lighthouse step deferred until deployment environment ready.'
+
+      - name: Security Scan (osv-scanner)
+        run: |
+          if [ -f package.json ]; then curl -sSfL https://raw.githubusercontent.com/google/osv-scanner/main/scripts/install.sh | sh -s -- -b . && ./osv-scanner -r . || true; else echo 'Skip security scan'; fi
+
+      - name: Bundle Size Gate (placeholder)
+        run: echo 'Will add size check after build system initialized.'

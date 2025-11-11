@@ -1,0 +1,1 @@
+export { SlideshowPlayer } from './components/SlideshowPlayer';
