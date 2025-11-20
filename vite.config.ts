@@ -14,5 +14,11 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: { port: devPort, host: true },
+    optimizeDeps: {
+      // 排除 face-api.js 的依賴優化，讓它使用自己綁定的 TensorFlow.js 版本
+      exclude: ['face-api.js'],
+      // 強制包含 TensorFlow.js 核心庫（使用 face-api.js 自帶的版本）
+      include: [],
+    },
   };
 });

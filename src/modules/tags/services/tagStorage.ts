@@ -146,13 +146,16 @@ class TagStorage {
   }
 
   /**
-   * 若目前沒有任何標籤，匯入預設 10 個核心標籤。
-   * 僅在空集合時執行，不覆蓋使用者自訂；若部分存在則只補缺少的。
+   * 若目前沒有任何標籤，匯入預設 11 個核心標籤。
+   * 僅在完全空白時執行一次，不會自動補齊已刪除的預設標籤。
+   * 使用者刪除的標籤不會自動恢復。
    */
   private async seedIfEmpty(): Promise<void> {
     if (!this.db) return;
     try {
       const existing = await this.db.getAll(TAG_STORE).catch(() => [] as Tag[]);
+
+      // 只在完全空白時才匯入預設標籤
       if (!existing || existing.length === 0) {
         const tx = this.db.transaction(TAG_STORE, 'readwrite');
         for (const def of PRESET_TAGS) {
@@ -163,20 +166,9 @@ class TagStorage {
           }
         }
         await tx.done;
-        console.log(`[TagStorage] Seeded ${PRESET_TAGS.length} preset tags.`);
-      } else {
-        // 補齊缺漏的 preset（依 id 比對）
-        const existingIds = new Set(existing.map(t => t.id));
-        const missing = PRESET_TAGS.filter(p => !existingIds.has(p.id));
-        if (missing.length) {
-          const tx = this.db.transaction(TAG_STORE, 'readwrite');
-            for (const def of missing) {
-              try { await tx.store.add(toTag(def)); } catch {/* ignore */}
-            }
-          await tx.done;
-          console.log(`[TagStorage] Added missing preset tags: ${missing.map(m=>m.id).join(', ')}`);
-        }
+        console.log(`[TagStorage] Seeded ${PRESET_TAGS.length} preset tags (first time setup).`);
       }
+      // 移除自動補齊邏輯：尊重使用者的刪除操作
     } catch (err) {
       console.warn('[TagStorage] Seed preset tags failed:', err);
     }
@@ -467,6 +459,15 @@ class TagStorage {
     await tx.objectStore(PHOTO_TAG_STORE).clear();
     await tx.done;
     console.log('[TagStorage] Cleared all tags');
+  }
+
+  /**
+   * 清空所有照片-標籤關聯（保留標籤本身）
+   */
+  async clearAllPhotoTagRelations(): Promise<void> {
+    this.ensureInitialized();
+    await this.db!.clear(PHOTO_TAG_STORE);
+    console.log('[TagStorage] Cleared all photo-tag relations');
   }
 }
 

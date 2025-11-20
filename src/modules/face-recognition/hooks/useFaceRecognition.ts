@@ -3,7 +3,7 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { faceDetectionService } from '../services/faceDetectionService';
+import { faceRecognitionService } from '../services/faceRecognitionService';
 import { faceGroupingService } from '../services/faceGroupingService';
 import { faceStorage } from '../indexeddb/faceStorage';
 import type { Person, PhotoFace, FaceRecognitionResult } from '../types';
@@ -172,7 +172,7 @@ export function useDetectFaces() {
 
   return useMutation({
     mutationFn: async ({ blob, photoId }: { blob: Blob; photoId: string }) => {
-      return faceDetectionService.detectFacesFromBlob(blob, photoId);
+      return faceRecognitionService.detectFacesFromBlob(blob, photoId);
     },
     onSuccess: async (result: FaceRecognitionResult) => {
       // 儲存檢測到的人臉
@@ -200,7 +200,7 @@ export function useBatchDetectFaces() {
 
   return useMutation({
     mutationFn: async (images: { blob: Blob; photoId: string }[]) => {
-      return faceDetectionService.detectFacesBatch(images);
+      return faceRecognitionService.detectFacesBatch(images);
     },
     onSuccess: async (results: FaceRecognitionResult[]) => {
       // 批次儲存所有檢測到的人臉

@@ -259,6 +259,45 @@ class AlbumStorage {
       };
     });
   }
+
+  /**
+   * 清空所有相簿中的照片關聯（保留相簿本身）
+   */
+  async clearAllPhotoRelations(): Promise<void> {
+    this.ensureInitialized();
+
+    return new Promise((resolve, reject) => {
+      const transaction = this.db!.transaction([ALBUM_STORE_NAME], 'readwrite');
+      const store = transaction.objectStore(ALBUM_STORE_NAME);
+      const request = store.getAll();
+
+      request.onsuccess = () => {
+        const albums = request.result as AlbumRecord[];
+        const updatePromises = albums.map(album => {
+          return new Promise<void>((res, rej) => {
+            // 清空每個相簿的 photoIds
+            album.photoIds = [];
+            album.updatedAt = Date.now();
+            const updateReq = store.put(album);
+            updateReq.onsuccess = () => res();
+            updateReq.onerror = () => rej(updateReq.error);
+          });
+        });
+
+        Promise.all(updatePromises)
+          .then(() => {
+            console.log('[AlbumStorage] Cleared all photo relations from albums');
+            resolve();
+          })
+          .catch(reject);
+      };
+
+      request.onerror = () => {
+        console.error('[AlbumStorage] Failed to clear photo relations:', request.error);
+        reject(request.error);
+      };
+    });
+  }
 }
 
 // 匯出單例實例

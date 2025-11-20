@@ -75,6 +75,19 @@ export function useGroupSuggestions(minGroupSize: number = 3, similarityThreshol
 }
 
 /**
+ * 取得與現有人物的匹配建議
+ * 將未識別的臉部與現有人物進行比對
+ */
+export function useExistingPersonMatches(similarityThreshold: number = 0.65) {
+  return useQuery({
+    queryKey: ['existingPersonMatches', similarityThreshold],
+    queryFn: async () => {
+      return faceGroupingService.findExistingPersonMatches(similarityThreshold);
+    },
+  });
+}
+
+/**
  * 建立人物
  */
 export function useCreatePerson() {
@@ -128,8 +141,11 @@ export function useDeletePerson() {
       return faceStorage.deletePerson(personId);
     },
     onSuccess: () => {
+      // 使所有相關查詢失效
       queryClient.invalidateQueries({ queryKey: ['people'] });
       queryClient.invalidateQueries({ queryKey: ['unidentifiedFaces'] });
+      queryClient.invalidateQueries({ queryKey: ['groupSuggestions'] });
+      queryClient.invalidateQueries({ queryKey: ['existingPersonMatches'] });
     },
   });
 }
@@ -150,6 +166,31 @@ export function useAddFaceToPerson() {
       queryClient.invalidateQueries({ queryKey: ['person', variables.personId] });
       queryClient.invalidateQueries({ queryKey: ['personFaces', variables.personId] });
       queryClient.invalidateQueries({ queryKey: ['unidentifiedFaces'] });
+      queryClient.invalidateQueries({ queryKey: ['existingPersonMatches'] });
+    },
+  });
+}
+
+/**
+ * 批次將多個臉部加入人物
+ */
+export function useAddFacesToPerson() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ personId, faceIds }: { personId: string; faceIds: string[] }) => {
+      await faceStorage.initialize();
+      for (const faceId of faceIds) {
+        await faceStorage.addFaceToPerson(personId, faceId);
+      }
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['people'] });
+      queryClient.invalidateQueries({ queryKey: ['person', variables.personId] });
+      queryClient.invalidateQueries({ queryKey: ['personFaces', variables.personId] });
+      queryClient.invalidateQueries({ queryKey: ['unidentifiedFaces'] });
+      queryClient.invalidateQueries({ queryKey: ['existingPersonMatches'] });
+      queryClient.invalidateQueries({ queryKey: ['groupSuggestions'] });
     },
   });
 }
@@ -194,6 +235,24 @@ export function useAutoGroupFaces() {
       queryClient.invalidateQueries({ queryKey: ['people'] });
       queryClient.invalidateQueries({ queryKey: ['unidentifiedFaces'] });
       queryClient.invalidateQueries({ queryKey: ['groupSuggestions'] });
+    },
+  });
+}
+
+/**
+ * 更新人物頭像
+ */
+export function useUpdatePersonAvatar() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ personId, photoId }: { personId: string; photoId: string | undefined }) => {
+      await faceStorage.initialize();
+      return faceStorage.updatePerson(personId, { avatarPhotoId: photoId });
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['people'] });
+      queryClient.invalidateQueries({ queryKey: ['person', variables.personId] });
     },
   });
 }

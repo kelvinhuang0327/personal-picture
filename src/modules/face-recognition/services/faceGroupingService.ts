@@ -23,9 +23,33 @@ class FaceGroupingService {
    * 2. 臉部位置相似（在圖片中的相對位置）
    * 3. 檢測時間接近（可能是同一個人）
    */
-  private calculateSimilarity(face1: PhotoFace, face2: PhotoFace): number {
+  private calculateSimilarity(face1: PhotoFace, face2: PhotoFace, debug = false): number {
     // 如果是同一張照片，跳過
     if (face1.photoId === face2.photoId) return 0;
+
+    // 防禦性檢查：確保 detectedFace 和 box 存在
+    if (!face1 || !face1.detectedFace || !face1.detectedFace.box) {
+      console.error('[Similarity] face1 has invalid structure:', {
+        hasFace1: !!face1,
+        hasDetectedFace: !!(face1 && face1.detectedFace),
+        hasBox: !!(face1 && face1.detectedFace && face1.detectedFace.box),
+        face1PhotoId: face1?.photoId,
+        face1Id: face1?.id,
+        face1DetectedFace: face1?.detectedFace,
+      });
+      return 0;
+    }
+    if (!face2 || !face2.detectedFace || !face2.detectedFace.box) {
+      console.error('[Similarity] face2 has invalid structure:', {
+        hasFace2: !!face2,
+        hasDetectedFace: !!(face2 && face2.detectedFace),
+        hasBox: !!(face2 && face2.detectedFace && face2.detectedFace.box),
+        face2PhotoId: face2?.photoId,
+        face2Id: face2?.id,
+        face2DetectedFace: face2?.detectedFace,
+      });
+      return 0;
+    }
 
     const box1 = face1.detectedFace.box;
     const box2 = face2.detectedFace.box;
@@ -44,9 +68,10 @@ class FaceGroupingService {
 
     // 3. 如果有關鍵點，計算關鍵點相似度
     let landmarkSimilarity = 0.5; // 預設中等相似度
-    if (face1.detectedFace.landmarks && face2.detectedFace.landmarks) {
-      const l1 = face1.detectedFace.landmarks;
-      const l2 = face2.detectedFace.landmarks;
+    const hasLandmarks = !!(face1.detectedFace.landmarks && face2.detectedFace.landmarks);
+    if (hasLandmarks) {
+      const l1 = face1.detectedFace.landmarks!;
+      const l2 = face2.detectedFace.landmarks!;
 
       // 計算眼睛間距比例
       const eyeDist1 = Math.sqrt(
@@ -81,7 +106,112 @@ class FaceGroupingService {
       landmarkSimilarity * weights.landmark +
       timeSimilarity * weights.time;
 
+    // 詳細日誌記錄（用於調試）
+    if (debug) {
+      console.log('[Similarity] Comparison:', {
+        photos: `${face1.photoId.slice(0, 8)} vs ${face2.photoId.slice(0, 8)}`,
+        aspectRatio: {
+          face1: aspectRatio1.toFixed(2),
+          face2: aspectRatio2.toFixed(2),
+          diff: aspectRatioDiff.toFixed(2),
+          similarity: aspectRatioSimilarity.toFixed(2),
+          contribution: (aspectRatioSimilarity * weights.aspectRatio).toFixed(2),
+        },
+        area: {
+          face1: area1.toFixed(0),
+          face2: area2.toFixed(0),
+          diff: areaDiff.toFixed(2),
+          similarity: areaSimilarity.toFixed(2),
+          contribution: (areaSimilarity * weights.area).toFixed(2),
+        },
+        landmark: {
+          hasLandmarks,
+          similarity: landmarkSimilarity.toFixed(2),
+          contribution: (landmarkSimilarity * weights.landmark).toFixed(2),
+        },
+        time: {
+          diffDays: (timeDiff / (24 * 60 * 60 * 1000)).toFixed(1),
+          similarity: timeSimilarity.toFixed(2),
+          contribution: (timeSimilarity * weights.time).toFixed(2),
+        },
+        finalSimilarity: similarity.toFixed(3),
+      });
+    }
+
     return similarity;
+  }
+
+  /**
+   * 為未識別臉部尋找可能匹配的現有人物
+   */
+  async findExistingPersonMatches(
+    similarityThreshold: number = 0.65
+  ): Promise<Array<{
+    faceIds: string[];
+    personId: string;
+    personName: string;
+    avgSimilarity: number;
+    photoCount: number;
+  }>> {
+    console.log('[FaceGrouping] Finding matches with existing people...');
+
+    const unidentifiedFaces = await faceStorage.getUnidentifiedFaces();
+    const people = await faceStorage.getAllPeople();
+
+    if (people.length === 0) {
+      console.log('[FaceGrouping] No existing people to match against');
+      return [];
+    }
+
+    // 為每個人物收集匹配的未識別臉部
+    const matches: Map<string, { faces: PhotoFace[]; similarities: number[] }> = new Map();
+
+    for (const unidentifiedFace of unidentifiedFaces) {
+      for (const person of people) {
+        const personFaces = await faceStorage.getPersonFaces(person.id);
+        if (personFaces.length === 0) continue;
+
+        // 與該人物的所有臉部比較，取最高相似度
+        let maxSimilarity = 0;
+        for (const personFace of personFaces) {
+          const similarity = this.calculateSimilarity(unidentifiedFace, personFace);
+          maxSimilarity = Math.max(maxSimilarity, similarity);
+        }
+
+        if (maxSimilarity >= similarityThreshold) {
+          if (!matches.has(person.id)) {
+            matches.set(person.id, { faces: [], similarities: [] });
+          }
+          const match = matches.get(person.id)!;
+          match.faces.push(unidentifiedFace);
+          match.similarities.push(maxSimilarity);
+        }
+      }
+    }
+
+    // 轉換為建議格式
+    const suggestions = [];
+    for (const person of people) {
+      const match = matches.get(person.id);
+      if (match && match.faces.length > 0) {
+        const avgSimilarity = match.similarities.reduce((a, b) => a + b, 0) / match.similarities.length;
+        const photoIds = new Set(match.faces.map(f => f.photoId));
+
+        suggestions.push({
+          faceIds: match.faces.map(f => f.id),
+          personId: person.id,
+          personName: person.name,
+          avgSimilarity,
+          photoCount: photoIds.size,
+        });
+      }
+    }
+
+    // 按相似度排序
+    suggestions.sort((a, b) => b.avgSimilarity - a.avgSimilarity);
+
+    console.log(`[FaceGrouping] Found ${suggestions.length} existing person matches`);
+    return suggestions;
   }
 
   /**
@@ -270,6 +400,207 @@ class FaceGroupingService {
     }
 
     return bestMatch;
+  }
+
+  /**
+   * 掃描相簿中的所有照片，找出與指定人物匹配的照片
+   * 會自動對未處理的照片進行臉部檢測
+   * @param personId 人物ID
+   * @param similarityThreshold 相似度閾值 (0-1)
+   * @param onProgress 進度回調函數
+   * @returns 匹配到的照片ID列表和詳細信息
+   */
+  async scanGalleryForPerson(
+    personId: string,
+    similarityThreshold: number = 0.65,
+    onProgress?: (current: number, total: number) => void
+  ): Promise<{
+    matchedPhotoIds: string[];
+    totalScanned: number;
+    newMatches: number;
+    details: Array<{
+      photoId: string;
+      similarity: number;
+      faceId: string;
+    }>;
+  }> {
+    console.log(`[FaceGrouping] Scanning gallery for person ${personId}...`);
+
+    // 1. 取得該人物的所有已知臉部
+    const personFaces = await faceStorage.getPersonFaces(personId);
+    console.log(`[FaceGrouping] Person has ${personFaces.length} known faces`);
+
+    // 驗證 person faces 結構
+    if (personFaces.length > 0) {
+      const sampleFace = personFaces[0];
+      console.log('[FaceGrouping] Sample person face structure:', {
+        id: sampleFace.id,
+        photoId: sampleFace.photoId,
+        hasDetectedFace: !!sampleFace.detectedFace,
+        hasBox: !!(sampleFace.detectedFace && sampleFace.detectedFace.box),
+        detectedFace: sampleFace.detectedFace,
+      });
+    }
+
+    if (personFaces.length === 0) {
+      console.log('[FaceGrouping] Person has no faces');
+      return { matchedPhotoIds: [], totalScanned: 0, newMatches: 0, details: [] };
+    }
+
+    // 2. 取得相簿中的所有照片
+    const { photoStorage } = await import('@/modules/storage/indexeddb/photoStorage');
+    await photoStorage.initialize();
+    const allPhotos = await photoStorage.getAllPhotos();
+
+    // 3. 取得所有已檢測的臉部
+    const allFaces = await faceStorage.getAllFaces();
+
+    // 4. 建立 photoId -> faces 的映射
+    const photoFacesMap = new Map<string, PhotoFace[]>();
+    allFaces.forEach(face => {
+      if (!photoFacesMap.has(face.photoId)) {
+        photoFacesMap.set(face.photoId, []);
+      }
+      photoFacesMap.get(face.photoId)!.push(face);
+    });
+
+    // 5. 取得已屬於該人物的照片ID
+    const existingPhotoIds = new Set(personFaces.map(f => f.photoId));
+
+    const matchedPhotoIds: string[] = [];
+    const details: Array<{ photoId: string; similarity: number; faceId: string }> = [];
+    let newMatches = 0;
+
+    // 6. 對每張照片進行處理
+    for (let i = 0; i < allPhotos.length; i++) {
+      const photo = allPhotos[i];
+
+      // 報告進度
+      if (onProgress) {
+        onProgress(i + 1, allPhotos.length);
+      }
+
+      // 跳過已經屬於該人物的照片
+      if (existingPhotoIds.has(photo.id)) {
+        continue;
+      }
+
+      let photoFaces = photoFacesMap.get(photo.id) || [];
+
+      // 如果這張照片還沒有檢測過臉部，進行檢測
+      if (photoFaces.length === 0) {
+        console.log(`[FaceGrouping] Detecting faces in photo ${photo.id}...`);
+
+        try {
+          // 動態導入 faceRecognitionService
+          const { faceRecognitionService } = await import('./faceRecognitionService');
+
+          // 使用照片的 file 屬性（Blob）進行臉部檢測
+          const detectedFaces = await faceRecognitionService.detectFacesFromBlob(photo.file, photo.id);
+
+          // 將檢測到的臉部保存到 storage
+          if (detectedFaces.faces.length > 0) {
+            // 為每個檢測到的臉部生成縮圖和特徵向量
+            const facesToSave = [];
+
+            for (let i = 0; i < detectedFaces.faces.length; i++) {
+              const detectedFace = detectedFaces.faces[i];
+              const descriptor = detectedFaces.descriptors?.[i];
+
+              // 裁切臉部縮圖
+              let thumbnail: Blob | undefined;
+              try {
+                thumbnail = await faceStorage.extractFaceThumbnail(photo.file, detectedFace.box);
+              } catch (error) {
+                console.warn(`[FaceGrouping] Failed to extract thumbnail for face ${i}:`, error);
+              }
+
+              facesToSave.push({
+                photoId: photo.id,
+                detectedFace: detectedFace,
+                descriptor: descriptor,
+                thumbnail: thumbnail,
+                confidence: detectedFace.probability,
+                personId: undefined, // 新檢測的臉部尚未識別
+              });
+            }
+
+            const savedFaces = await faceStorage.saveFaces(facesToSave);
+            photoFaces = savedFaces;
+            console.log(`[FaceGrouping] Detected and saved ${detectedFaces.faces.length} faces (with thumbnails) in photo ${photo.id}`);
+
+            // 驗證保存後的臉部結構
+            if (savedFaces.length > 0) {
+              const sampleSaved = savedFaces[0];
+              console.log('[FaceGrouping] Sample saved face structure:', {
+                id: sampleSaved.id,
+                photoId: sampleSaved.photoId,
+                hasDetectedFace: !!sampleSaved.detectedFace,
+                hasBox: !!(sampleSaved.detectedFace && sampleSaved.detectedFace.box),
+                detectedFace: sampleSaved.detectedFace,
+              });
+            }
+          }
+        } catch (error) {
+          console.error(`[FaceGrouping] Failed to detect faces in photo ${photo.id}:`, error);
+          // 繼續處理下一張照片
+          continue;
+        }
+      }
+
+      // 只檢查未識別的臉部
+      const unidentifiedFaces = photoFaces.filter(f => !f.personId);
+
+      if (unidentifiedFaces.length > 0) {
+        console.log(`[FaceGrouping] Photo ${photo.id}: ${unidentifiedFaces.length} unidentified face(s)`);
+      }
+
+      for (const unidentifiedFace of unidentifiedFaces) {
+        // 與該人物的所有已知臉部比對
+        let maxSimilarity = 0;
+        let bestMatchPersonFaceId = '';
+
+        for (const personFace of personFaces) {
+          // 啟用詳細日誌記錄（對前幾次比較）
+          const enableDebug = newMatches < 3 && details.length < 10;
+          const similarity = this.calculateSimilarity(unidentifiedFace, personFace, enableDebug);
+
+          if (similarity > maxSimilarity) {
+            maxSimilarity = similarity;
+            bestMatchPersonFaceId = personFace.id;
+          }
+        }
+
+        console.log(`[FaceGrouping] Photo ${photo.id.slice(0, 8)}: max similarity = ${(maxSimilarity * 100).toFixed(1)}% (threshold: ${(similarityThreshold * 100).toFixed(0)}%)`);
+
+        // 如果相似度超過閾值，記錄這個匹配
+        if (maxSimilarity >= similarityThreshold) {
+          console.log(`[FaceGrouping] ✓ MATCH! Photo ${photo.id.slice(0, 8)} matched with similarity ${(maxSimilarity * 100).toFixed(1)}%`);
+          if (!matchedPhotoIds.includes(photo.id)) {
+            matchedPhotoIds.push(photo.id);
+            newMatches++;
+          }
+          details.push({
+            photoId: photo.id,
+            similarity: maxSimilarity,
+            faceId: unidentifiedFace.id,
+          });
+          break; // 一張照片只需要匹配一次
+        }
+      }
+    }
+
+    console.log(`[FaceGrouping] ===== Scan complete =====`);
+    console.log(`[FaceGrouping] Total photos scanned: ${allPhotos.length}`);
+    console.log(`[FaceGrouping] New matches found: ${newMatches}`);
+    console.log(`[FaceGrouping] Similarity threshold: ${(similarityThreshold * 100).toFixed(0)}%`);
+
+    return {
+      matchedPhotoIds,
+      totalScanned: allPhotos.length,
+      newMatches,
+      details,
+    };
   }
 }
 

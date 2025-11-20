@@ -54,7 +54,7 @@ export const UploadButton: React.FC<UploadButtonProps> = ({
       setIsUploading(true);
       setProgress({ completed: 0, total: files.length });
 
-      const result = await uploadPhotos(files, (completed, total, duplicates) => {
+      const result = await uploadPhotos(files, (completed, total, _duplicates) => {
         setProgress({ completed, total });
       });
 
@@ -94,8 +94,7 @@ export const UploadButton: React.FC<UploadButtonProps> = ({
         <input
           ref={folderInputRef}
           type="file"
-          webkitdirectory=""
-          directory=""
+          {...({ webkitdirectory: '', directory: '' } as any)}
           multiple
           onChange={handleFileChange}
           style={{ display: 'none' }}

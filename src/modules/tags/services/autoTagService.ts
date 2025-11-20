@@ -14,8 +14,8 @@ import { tagStorage } from './tagStorage';
 import { tagRuleStorage } from './tagRuleStorage';
 import { evaluateRules, ImageAnalysisResult } from './ruleEvaluator';
 import { isFeatureEnabled } from '@/shared/flags';
-// 可選：人臉偵測提升人像貼標精準度（BlazeFace）
-import { faceDetectionService, faceStorage } from '@/modules/face-recognition';
+// 可選：人臉偵測提升人像貼標精準度（face-api.js）
+import { faceRecognitionService, faceStorage } from '@/modules/face-recognition';
 
 export interface AutoTagResult {
   photoId: string;
@@ -48,7 +48,7 @@ export async function analyzePhotoForTags(photo: PhotoRecord): Promise<string[]>
     let facesDetected = 0;
     if (stats.skinRatio > 0.03) {
       try {
-        const faceResult = await faceDetectionService.detectFacesFromBlob(photo.thumbnail, photo.id);
+        const faceResult = await faceRecognitionService.detectFacesFromBlob(photo.thumbnail, photo.id);
         facesDetected = faceResult.faces.length;
       } catch (e) {
         // 模型尚未載入或瀏覽器不支援 WebGL 時忽略錯誤
@@ -131,7 +131,7 @@ async function analyzePhotoForTagsLegacy(photo: PhotoRecord): Promise<string[]> 
     let facesDetected = 0;
     if (skinRatio > 0.03) {
       try {
-        const faceResult = await faceDetectionService.detectFacesFromBlob(photo.thumbnail, photo.id);
+        const faceResult = await faceRecognitionService.detectFacesFromBlob(photo.thumbnail, photo.id);
         facesDetected = faceResult.faces.length;
       } catch (e) {
         // 模型尚未載入或瀏覽器不支援 WebGL 時忽略錯誤

@@ -282,6 +282,17 @@ class PhotoStorage {
    */
   async deletePhoto(id: string): Promise<void> {
     const db = this.ensureDB();
+
+    // 同步刪除關聯的臉部資料
+    try {
+      const { faceStorage } = await import('@/modules/face-recognition/indexeddb/faceStorage');
+      await faceStorage.initialize();
+      await faceStorage.deleteFacesByPhotoId(id);
+      console.log(`[PhotoStorage] Deleted faces for photo: ${id}`);
+    } catch (error) {
+      console.warn(`[PhotoStorage] Failed to delete faces for photo ${id}:`, error);
+    }
+
     await db.delete(STORES.PHOTOS, id);
     console.log(`[PhotoStorage] Deleted photo: ${id}`);
   }
@@ -291,8 +302,20 @@ class PhotoStorage {
    */
   async deletePhotos(ids: string[]): Promise<void> {
     const db = this.ensureDB();
-    const tx = db.transaction(STORES.PHOTOS, 'readwrite');
 
+    // 同步刪除關聯的臉部資料
+    try {
+      const { faceStorage } = await import('@/modules/face-recognition/indexeddb/faceStorage');
+      await faceStorage.initialize();
+      for (const id of ids) {
+        await faceStorage.deleteFacesByPhotoId(id);
+      }
+      console.log(`[PhotoStorage] Deleted faces for ${ids.length} photos`);
+    } catch (error) {
+      console.warn(`[PhotoStorage] Failed to delete faces for photos:`, error);
+    }
+
+    const tx = db.transaction(STORES.PHOTOS, 'readwrite');
     await Promise.all(ids.map((id) => tx.store.delete(id)));
     await tx.done;
 
@@ -304,8 +327,48 @@ class PhotoStorage {
    */
   async clearAll(): Promise<void> {
     const db = this.ensureDB();
+
+    console.log('[PhotoStorage] Starting to clear all data...');
+
+    // 1. 清空所有臉部資料（人物、臉部記錄）
+    try {
+      const { faceStorage } = await import('@/modules/face-recognition/indexeddb/faceStorage');
+      await faceStorage.initialize();
+      await faceStorage.clearAll();
+      console.log('[PhotoStorage] ✓ Cleared all face data');
+    } catch (error) {
+      console.warn('[PhotoStorage] Failed to clear face data:', error);
+    }
+
+    // 2. 清空所有標籤關聯（保留標籤本身）
+    try {
+      const { tagStorage } = await import('@/modules/tags/services/tagStorage');
+      await tagStorage.initialize();
+      // 只清除照片-標籤關聯，不刪除標籤本身
+      await tagStorage.clearAllPhotoTagRelations();
+      console.log('[PhotoStorage] ✓ Cleared all photo-tag relations');
+    } catch (error) {
+      console.warn('[PhotoStorage] Failed to clear photo-tag relations:', error);
+    }
+
+    // 3. 清空相簿中的照片關聯
+    try {
+      const { albumStorage } = await import('@/modules/albums/indexeddb/albumStorage');
+      await albumStorage.initialize();
+      await albumStorage.clearAllPhotoRelations();
+      console.log('[PhotoStorage] ✓ Cleared all album-photo relations');
+    } catch (error) {
+      console.warn('[PhotoStorage] Failed to clear album relations:', error);
+    }
+
+    // 4. 清空照片本身
     await db.clear(STORES.PHOTOS);
-    console.log('[PhotoStorage] Cleared all photos');
+    console.log('[PhotoStorage] ✓ Cleared all photos');
+
+    // 5. 清除瀏覽器快取中的 Blob URLs（防止記憶體洩漏）
+    // 注意：這裡無法直接撤銷所有創建的 Blob URLs，
+    // 但清空 IndexedDB 後，下次頁面重新載入時會自動清理
+    console.log('[PhotoStorage] ✓ All data cleared successfully');
   }
 
   /**

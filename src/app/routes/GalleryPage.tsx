@@ -68,10 +68,10 @@ import {
   type AlbumSuggestion,
 } from '@/modules/smart-classification';
 import {
-  PeopleManager,
-  useBatchDetectFaces,
-  usePeople,
-} from '@/modules/face-recognition';
+  detectDuplicates,
+  getDuplicateStats,
+  type DuplicateGroup,
+} from '@/modules/gallery/services/duplicateDetection';
 
 type FilterTab = 'all' | 'photos' | 'videos' | 'favorites';
 type SortOption = 'date-asc' | 'date-desc' | 'name-asc' | 'name-desc' | 'size-asc' | 'size-desc';
@@ -121,9 +121,12 @@ export function GalleryPage() {
   const [smartSuggestionsOpen, setSmartSuggestionsOpen] = useState(false);
   const [albumSuggestions, setAlbumSuggestions] = useState<AlbumSuggestion[]>([]);
 
-  // Face Recognition 狀態 - 獨立管理
-  const [peopleManagerOpen, setPeopleManagerOpen] = useState(false);
-  const [faceDetectionEnabled] = useState(true); // 移除未使用的 setter 以消除 lint error
+  // Duplicate Detection 狀態 - 獨立管理
+  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [detectingDuplicates, setDetectingDuplicates] = useState(false);
+  const [duplicateProgress, setDuplicateProgress] = useState({ current: 0, total: 0 });
+  const [selectedDuplicates, setSelectedDuplicates] = useState<Set<string>>(new Set());
 
   // Batch 狀態 - 使用 hook 管理
   const batchSelection = useBatchSelection();
@@ -151,10 +154,6 @@ export function GalleryPage() {
   const deleteAlbumMutation = useDeleteAlbum();
   const addPhotoToAlbumMutation = useAddPhotoToAlbum();
   const removePhotoFromAlbumMutation = useRemovePhotoFromAlbum();
-
-  // Face Recognition hooks
-  const peopleQuery = usePeople();
-  const batchDetectFacesMutation = useBatchDetectFaces();
 
   const allTags = tagsQuery.data ?? [];
   const allAlbums = albumsQuery.data ?? [];
@@ -218,27 +217,6 @@ export function GalleryPage() {
         console.warn('[GalleryPage] Auto tagging failed:', err);
       }
     });
-
-    // 人臉檢測（非阻塞）
-    if (faceDetectionEnabled && uploadedPhotos.length > 0) {
-      photoStorage.initialize().then(async () => {
-        try {
-          const images = await Promise.all(
-            uploadedPhotos.map(async (photo) => {
-              const photoRecord = await photoStorage.getPhoto(photo.id);
-              if (!photoRecord) throw new Error(`Photo ${photo.id} not found`);
-              return {
-                blob: photoRecord.file,
-                photoId: photo.id,
-              };
-            })
-          );
-          batchDetectFacesMutation.mutate(images);
-        } catch (err) {
-          console.warn('[GalleryPage] Face detection failed:', err);
-        }
-      });
-    }
   };
 
   // 上傳錯誤處理
@@ -255,8 +233,14 @@ export function GalleryPage() {
     try {
       await photoStorage.clearAll();
       await loadStorageStats();
+
+      // 刷新照片查詢
       photosQuery.refetch();
-      alert('已清空所有相片');
+
+      // 重新載入頁面以清除所有 React Query 緩存
+      // 這確保人臉識別相關的緩存也被清除
+      alert('已清空所有相片，頁面即將重新載入');
+      window.location.reload();
     } catch (err) {
       console.error('[GalleryPage] Clear all photos failed:', err);
       alert('清空失敗，請稍後再試');
@@ -502,13 +486,106 @@ export function GalleryPage() {
     }
   };
 
-  // Face Recognition 處理函數
-  const handleOpenPeopleManager = () => {
-    setPeopleManagerOpen(true);
+  // Duplicate Detection 處理函數
+  const handleDetectDuplicates = async () => {
+    if (photos.length < 2) {
+      alert('至少需要 2 張照片才能偵測重複');
+      return;
+    }
+
+    const imageCount = photos.filter(p => p.mimeType && p.mimeType.startsWith('image/')).length;
+    if (imageCount > 100) {
+      if (!confirm(`您有 ${imageCount} 張圖片，為避免瀏覽器卡住，視覺相似度偵測只會處理前 100 張。\n\n要繼續嗎？`)) {
+        return;
+      }
+    }
+
+    setDetectingDuplicates(true);
+    setDuplicateProgress({ current: 0, total: 0 });
+
+    try {
+      console.log('[GalleryPage] Starting duplicate detection with', photos.length, 'photos');
+
+      const groups = await detectDuplicates(photos, {
+        checkExact: true,
+        checkSimilar: true,
+        similarityThreshold: 0.9,
+        onProgress: (current, total) => {
+          setDuplicateProgress({ current, total });
+        },
+      });
+
+      setDuplicateGroups(groups);
+
+      const stats = getDuplicateStats(groups);
+      console.log('[GalleryPage] Duplicate detection complete:', stats);
+
+      if (groups.length === 0) {
+        alert('未發現重複照片！');
+      } else {
+        setShowDuplicates(true);
+        const savingsMB = (stats.potentialSavings / (1024 * 1024)).toFixed(2);
+        alert(`發現 ${stats.totalGroups} 組重複照片，共 ${stats.totalDuplicates} 張重複。\n可節省約 ${savingsMB} MB 儲存空間。`);
+      }
+    } catch (err) {
+      console.error('[GalleryPage] Duplicate detection failed:', err);
+      alert(`偵測失敗：${err instanceof Error ? err.message : '未知錯誤'}\n請檢查控制台以獲取更多資訊。`);
+    } finally {
+      setDetectingDuplicates(false);
+      setDuplicateProgress({ current: 0, total: 0 });
+    }
   };
 
-  const handleClosePeopleManager = () => {
-    setPeopleManagerOpen(false);
+  const handleCloseDuplicates = () => {
+    setShowDuplicates(false);
+    setDuplicateGroups([]);
+    setSelectedDuplicates(new Set());
+  };
+
+  const handleToggleDuplicate = (photoId: string) => {
+    const newSelected = new Set(selectedDuplicates);
+    if (newSelected.has(photoId)) {
+      newSelected.delete(photoId);
+    } else {
+      newSelected.add(photoId);
+    }
+    setSelectedDuplicates(newSelected);
+  };
+
+  const handleSelectAllInGroup = (group: DuplicateGroup) => {
+    const newSelected = new Set(selectedDuplicates);
+    // 保留第一張，選擇其他所有
+    group.photos.slice(1).forEach(photo => {
+      newSelected.add(photo.id);
+    });
+    setSelectedDuplicates(newSelected);
+  };
+
+  const handleDeleteSelectedDuplicates = async () => {
+    if (selectedDuplicates.size === 0) {
+      alert('請先選擇要刪除的照片');
+      return;
+    }
+
+    if (!confirm(`確定要刪除選定的 ${selectedDuplicates.size} 張重複照片嗎？`)) {
+      return;
+    }
+
+    try {
+      for (const photoId of selectedDuplicates) {
+        await deletePhotoMutation.mutateAsync(photoId);
+      }
+
+      alert(`成功刪除 ${selectedDuplicates.size} 張照片`);
+
+      // 重新偵測
+      setSelectedDuplicates(new Set());
+      await handleDetectDuplicates();
+      loadStorageStats();
+    } catch (err) {
+      console.error('[GalleryPage] Delete duplicates failed:', err);
+      alert('刪除失敗');
+    }
   };
 
   // Batch 處理函數
@@ -643,12 +720,32 @@ export function GalleryPage() {
     <div style={{ padding: '20px', maxWidth: '1400px', margin: '0 auto' }}>
       <header style={{ marginBottom: '30px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-          <h1 style={{ fontSize: '28px', margin: 0 }}>我的相簿</h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <button
+              onClick={() => navigate('/menu')}
+              style={{
+                padding: '8px 16px',
+                backgroundColor: '#6b7280',
+                color: 'white',
+                border: 'none',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                fontSize: '14px',
+                fontWeight: '500',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+              }}
+            >
+              🏠 主選單
+            </button>
+            <h1 style={{ fontSize: '28px', margin: 0 }}>📸 我的相簿</h1>
+          </div>
           <button
-            onClick={() => navigate('/people')}
+            onClick={() => navigate('/settings')}
             style={{
               padding: '10px 20px',
-              backgroundColor: '#8b5cf6',
+              backgroundColor: '#06b6d4',
               color: 'white',
               border: 'none',
               borderRadius: '8px',
@@ -658,9 +755,16 @@ export function GalleryPage() {
               display: 'flex',
               alignItems: 'center',
               gap: '8px',
+              transition: 'background-color 0.2s',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.backgroundColor = '#0891b2';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.backgroundColor = '#06b6d4';
             }}
           >
-            👥 人物識別管理
+            👥 人物設定
           </button>
         </div>
         {storageStats && (
@@ -1050,6 +1154,23 @@ export function GalleryPage() {
           <h3 style={{ margin: 0, fontSize: '16px' }}>相簿篩選</h3>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
+              onClick={handleDetectDuplicates}
+              disabled={photos.length < 2 || detectingDuplicates}
+              style={{
+                padding: '6px 12px',
+                backgroundColor: detectingDuplicates ? '#6c757d' : (photos.length < 2 ? '#6c757d' : '#ff6b6b'),
+                color: 'white',
+                border: 'none',
+                borderRadius: '4px',
+                fontSize: '13px',
+                cursor: (photos.length < 2 || detectingDuplicates) ? 'not-allowed' : 'pointer',
+                fontWeight: 500,
+              }}
+              title="偵測重複的照片"
+            >
+              {detectingDuplicates ? `⏳ 偵測中 ${duplicateProgress.current}/${duplicateProgress.total}` : '🔍 重複照片'}
+            </button>
+            <button
               onClick={handleOpenSmartSuggestions}
               disabled={photos.length < 5}
               style={{
@@ -1065,24 +1186,6 @@ export function GalleryPage() {
               title="AI 分析你的相片並建議相簿分類"
             >
               🤖 智慧分類
-            </button>
-            <button
-              onClick={handleOpenPeopleManager}
-              disabled={peopleQuery.isLoading}
-              style={{
-                padding: '6px 12px',
-                backgroundColor: '#9b59b6',
-                color: 'white',
-                border: 'none',
-                borderRadius: '4px',
-                fontSize: '13px',
-                cursor: peopleQuery.isLoading ? 'not-allowed' : 'pointer',
-                opacity: peopleQuery.isLoading ? 0.6 : 1,
-                fontWeight: 500,
-              }}
-              title="管理相片中的人物"
-            >
-              👥 人物管理
             </button>
             <button
               onClick={() => openAlbumEditor()}
@@ -1581,9 +1684,190 @@ export function GalleryPage() {
         />
       )}
 
-      {/* PeopleManager - 獨立模組，通過 props 與 callbacks 通訊 */}
-      {peopleManagerOpen && (
-        <PeopleManager onClose={handleClosePeopleManager} />
+      {/* Duplicate Detection - 重複照片檢視 */}
+      {showDuplicates && duplicateGroups.length > 0 && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(0, 0, 0, 0.5)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+        }}>
+          <div style={{
+            backgroundColor: 'white',
+            borderRadius: '12px',
+            maxWidth: '1200px',
+            width: '95%',
+            maxHeight: '90vh',
+            overflow: 'auto',
+            position: 'relative',
+          }}>
+            <div style={{
+              position: 'sticky',
+              top: 0,
+              backgroundColor: 'white',
+              borderBottom: '1px solid #e0e0e0',
+              padding: '16px 20px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              zIndex: 1,
+            }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '18px', marginBottom: '4px' }}>重複照片 ({duplicateGroups.length} 組)</h2>
+                <p style={{ margin: 0, fontSize: '13px', color: '#6c757d' }}>
+                  已選擇 {selectedDuplicates.size} 張照片待刪除
+                </p>
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  onClick={handleDeleteSelectedDuplicates}
+                  disabled={selectedDuplicates.size === 0}
+                  style={{
+                    padding: '8px 16px',
+                    backgroundColor: selectedDuplicates.size > 0 ? '#dc3545' : '#6c757d',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '4px',
+                    cursor: selectedDuplicates.size > 0 ? 'pointer' : 'not-allowed',
+                    fontSize: '14px',
+                    fontWeight: 500,
+                  }}
+                >
+                  刪除選定 ({selectedDuplicates.size})
+                </button>
+                <button
+                  onClick={handleCloseDuplicates}
+                  style={{
+                    padding: '8px 16px',
+                    backgroundColor: '#6c757d',
+                    color: 'white',
+                    border: 'none',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    fontSize: '14px',
+                  }}
+                >
+                  關閉
+                </button>
+              </div>
+            </div>
+
+            <div style={{ padding: '20px' }}>
+              {duplicateGroups.map((group, groupIndex) => (
+                <div
+                  key={group.id}
+                  style={{
+                    marginBottom: '24px',
+                    padding: '16px',
+                    backgroundColor: '#f8f9fa',
+                    borderRadius: '8px',
+                    border: '1px solid #dee2e6',
+                  }}
+                >
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '12px',
+                  }}>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '15px', marginBottom: '4px' }}>
+                        群組 {groupIndex + 1} - {group.photos.length} 張照片
+                      </h3>
+                      <p style={{ margin: 0, fontSize: '12px', color: '#6c757d' }}>
+                        {group.reason === 'exact' && '完全相同'}
+                        {group.reason === 'similar' && `視覺相似 (${Math.round(group.similarity * 100)}%)`}
+                        {group.reason === 'size' && '檔案大小相同'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleSelectAllInGroup(group)}
+                      style={{
+                        padding: '6px 12px',
+                        backgroundColor: '#007bff',
+                        color: 'white',
+                        border: 'none',
+                        borderRadius: '4px',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                      }}
+                    >
+                      選擇重複項 (保留第一張)
+                    </button>
+                  </div>
+
+                  <div style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                    gap: '12px',
+                  }}>
+                    {group.photos.map((photo, photoIndex) => (
+                      <div
+                        key={photo.id}
+                        style={{
+                          position: 'relative',
+                          border: selectedDuplicates.has(photo.id) ? '3px solid #dc3545' : '2px solid #dee2e6',
+                          borderRadius: '8px',
+                          overflow: 'hidden',
+                          backgroundColor: 'white',
+                        }}
+                      >
+                        <img
+                          src={URL.createObjectURL(photo.file)}
+                          alt={photo.fileName}
+                          style={{
+                            width: '100%',
+                            height: '150px',
+                            objectFit: 'cover',
+                            display: 'block',
+                          }}
+                        />
+                        <div style={{
+                          padding: '8px',
+                          fontSize: '11px',
+                          backgroundColor: photoIndex === 0 ? '#d4edda' : 'white',
+                        }}>
+                          <div style={{ fontWeight: 600, marginBottom: '2px', color: photoIndex === 0 ? '#155724' : '#000' }}>
+                            {photoIndex === 0 ? '✓ 保留' : `重複 #${photoIndex}`}
+                          </div>
+                          <div style={{ color: '#6c757d', fontSize: '10px' }}>
+                            {(photo.fileSize / 1024).toFixed(1)} KB
+                          </div>
+                        </div>
+                        {photoIndex > 0 && (
+                          <div
+                            style={{
+                              position: 'absolute',
+                              top: '8px',
+                              right: '8px',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedDuplicates.has(photo.id)}
+                              onChange={() => handleToggleDuplicate(photo.id)}
+                              style={{
+                                width: '20px',
+                                height: '20px',
+                                cursor: 'pointer',
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* TagRuleManager - 標籤規則管理 */}

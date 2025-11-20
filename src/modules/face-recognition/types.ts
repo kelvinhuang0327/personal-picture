@@ -34,6 +34,14 @@ export interface PhotoFace {
   detectedFace: DetectedFace;
   personId?: string; // 關聯的人物 ID（如已識別）
   createdAt: number;
+  
+  // 新增：用於識別和顯示的關鍵資料
+  /** 臉部特徵向量 (128 維，用於比對) */
+  descriptor?: number[];
+  /** 臉部裁切縮圖 (Blob，用於顯示) */
+  thumbnail?: Blob;
+  /** 偵測信心度 (0-1) */
+  confidence?: number;
 }
 
 /**
@@ -44,6 +52,7 @@ export interface Person {
   name: string; // 人物名稱（用戶設定）
   faceIds: string[]; // 屬於這個人的臉部 ID
   coverFaceId?: string; // 代表性臉部 ID（用於顯示）
+  avatarPhotoId?: string; // 頭像照片 ID（用戶設定）
   photoCount: number; // 包含此人的照片數量
   createdAt: number;
   updatedAt: number;
@@ -67,6 +76,7 @@ export interface FaceRecognitionResult {
   photoId: string;
   faces: DetectedFace[];
   processingTime: number; // 處理時間（毫秒）
+  descriptors?: number[][]; // 每個人臉的特徵向量 (128 維)
 }
 
 /**

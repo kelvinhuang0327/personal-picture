@@ -139,3 +139,33 @@ export function useRemoveTagFromPhoto() {
     },
   });
 }
+
+/**
+ * 批次為多張照片添加標籤 mutation
+ */
+export function useBatchAddTagToPhotos() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ photoIds, tagId }: { photoIds: string[]; tagId: string }) => {
+      await tagStorage.initialize();
+
+      // 批次添加標籤
+      for (const photoId of photoIds) {
+        try {
+          await tagStorage.addTagToPhoto(photoId, tagId);
+        } catch (error) {
+          console.warn(`[useBatchAddTagToPhotos] Failed to add tag to photo ${photoId}:`, error);
+          // 繼續處理其他照片，不中斷流程
+        }
+      }
+
+      return { photoIds, tagId, count: photoIds.length };
+    },
+    onSuccess: () => {
+      // 無效化所有相關的查詢
+      queryClient.invalidateQueries({ queryKey: ['photoTags'] });
+      queryClient.invalidateQueries({ queryKey: ['tags'] });
+    },
+  });
+}

@@ -13,9 +13,11 @@ export type {
 } from './types';
 
 // Services
-export { faceDetectionService } from './services/faceDetectionService';
+// export { faceDetectionService } from './services/faceDetectionService'; // 已棄用，使用 faceRecognitionService
+export { faceRecognitionService } from './services/faceRecognitionService';
 export { faceGroupingService } from './services/faceGroupingService';
 export { faceStorage } from './indexeddb/faceStorage';
+export * from './services/photoSimilarityService';
 
 // Hooks
 export {

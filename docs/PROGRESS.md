@@ -2,7 +2,7 @@
 
 **專案:** Personal Picture - 個人相簿應用
 **版本:** v1.0.0
-**最後更新:** 2025-11-05
+**最後更新:** 2025-11-12
 
 ---
 
@@ -211,8 +211,14 @@
 - [ ] 搜尋功能
 - [ ] 幻燈片播放
 - [ ] 分享功能
-- [ ] AI 自動標籤
-- [ ] 人臉識別
+- [x] **人臉識別**（2025-11-12 完成）
+  - [x] face-api.js 整合
+  - [x] 臉部檢測與特徵提取（128 維 descriptor）
+  - [x] 臉部縮圖自動裁切與儲存
+  - [x] 人物管理介面
+  - [x] 特徵向量比對工具
+  - [ ] 批次自動識別
+  - [ ] 人臉群組建議
 - [ ] 雲端同步（可選）
 
 ---
@@ -350,6 +356,18 @@ Status:        ✅ 達標
 - ✅ 完整文件撰寫
 - 🔄 開始整合工作
 
+### 2025-11-12
+- ✅ 人臉識別功能實作
+  - 整合 face-api.js（人臉檢測 + 特徵向量提取）
+  - 下載並配置模型檔案（SSD MobileNet + FaceLandmark68 + FaceRecognition，共 12MB）
+  - 擴展 PhotoFace 資料結構：新增 descriptor（128 維）、thumbnail（Blob）、confidence
+  - 升級 FaceRecognitionDB v1 → v2
+  - 實作臉部縮圖自動裁切（extractFaceThumbnail）
+  - 實作特徵向量比對工具（calculateFaceDistance、isSamePerson、findMostSimilarFace）
+  - 更新 PeopleManagementPage：使用 faceRecognitionService 替代 faceDetectionService
+  - 修正臉部縮圖顯示：從固定 👤 圖示改為實際臉部縮圖
+  - 避免重複儲存：建立人物時使用已儲存的臉部資料
+
 ### 2025-11-06 (計劃)
 - 📋 完成所有模組整合
 - 📋 手動測試與調整
@@ -449,8 +467,20 @@ Status:        ✅ 達標
    - 原因：快速驗證核心邏輯、降低開發成本
    - 影響：39 個單元測試，核心模組 100% 覆蓋
 
+4. **人臉識別技術選型 (2025-11-12)**
+   - 決定：從 BlazeFace 升級到 face-api.js
+   - 原因：
+     - BlazeFace 只提供臉部偵測，無法提供特徵向量
+     - face-api.js 提供完整解決方案（偵測 + 特徵提取 + 比對）
+     - 支援 128 維特徵向量，可進行精確的人臉識別
+   - 影響：
+     - 模型檔案增加 12MB（但本地執行，完全隱私）
+     - 可實現自動人臉識別、批次比對等進階功能
+     - 資料結構擴展：PhotoFace 新增 descriptor、thumbnail、confidence 欄位
+     - FaceRecognitionDB 版本升級 v1 → v2
+
 ---
 
 **本文件將持續更新，記錄專案開發進度與重要決策。**
 
-最後更新：2025-11-05 23:59
+最後更新：2025-11-12 18:00
